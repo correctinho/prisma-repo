@@ -33,6 +33,7 @@ model CorrectAdmin {
   email                   String                    @unique
   password                String
   isAdmin                 Boolean                   @default(true)
+  is_active               Boolean                   @default(true)
   CorrectAdminBusiness    CorrectAdminBusiness[]
   CorrectUserBusinessInfo CorrectUserBusinessInfo[]
 
@@ -768,6 +769,8 @@ model CorrectAccount {
   created_at            String
   updated_at            String?
   CorrectAccountHistory CorrectAccountHistory[]
+  // Só pode existir uma conta da Correct: o índice único (e o CHECK da migration) impedem a segunda
+  singleton             Boolean                 @unique @default(true)
 
   @@map("correct_account")
 }

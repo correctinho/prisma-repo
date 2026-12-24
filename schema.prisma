@@ -1529,6 +1529,9 @@ enum DeliveryStatus {
   NOT_ANSWERED
   FINISHED
   CANCELLED
+  ON_HOLD
+  IN_PROGRESS
+  GROUPED
   UNKNOWN
 }
 
@@ -1540,6 +1543,7 @@ model Delivery {
   status               DeliveryStatus @default(PENDING)
   estimated_minutes    Int?
   estimated_km         Float?
+  last_event_at        DateTime? // Data do último evento da Machine aplicado (ignora eventos fora de ordem)
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
@@ -1548,6 +1552,23 @@ model Delivery {
   transactions Transactions[]
 
   @@map("deliveries")
+}
+
+// Eventos recebidos no webhook da Machine. O event_id único garante que um evento repetido seja ignorado.
+model DeliveryWebhookEvent {
+  uuid          String   @id @default(uuid())
+  event_id      String   @unique
+  request_id    String
+  status_code   String?
+  status_label  String?
+  stop_id       String?
+  event_at      DateTime?
+  payload       Json
+  delivery_uuid String?
+  received_at   DateTime @default(now())
+
+  @@index([request_id])
+  @@map("delivery_webhook_events")
 }
 
 model MassRegistrationRequest {

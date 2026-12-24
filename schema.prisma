@@ -1480,6 +1480,7 @@ model BusinessOrderItem {
 
 enum EcommerceOrderStatus {
   PENDING_PAYMENT
+  AWAITING_STORE_CONFIRMATION // Pedido com entrega pago, aguardando a loja confirmar (dinheiro em custódia)
   PAID
   PREPARING
   IN_TRANSIT
@@ -1496,6 +1497,11 @@ model EcommerceOrder {
   total_items_amount Int // Valor total dos produtos (centavos)
   freight_amount     Int // Valor do frete (centavos)
 
+  confirmation_deadline DateTime? // Prazo para a loja confirmar (só pedidos com entrega)
+  confirmed_at          DateTime?
+  canceled_at           DateTime?
+  cancel_reason         String? // STORE_REJECTED, STORE_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
+
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
@@ -1504,8 +1510,32 @@ model EcommerceOrder {
   Transaction Transactions?        @relation(fields: [transaction_uuid], references: [uuid])
   Items       EcommerceOrderItem[]
   Delivery    Delivery? // O pedido possui uma entrega atrelada
+  Custody     EcommerceOrderCustody?
 
   @@map("ecommerce_orders")
+}
+
+enum EcommerceOrderCustodyStatus {
+  HELD // Dinheiro em trânsito: saiu do usuário e ainda não entrou em nenhuma conta de destino
+  RELEASED // Entrega finalizada: repassado ao parceiro, à plataforma, à Muralha (frete) e cashback ao usuário
+  REFUNDED // Pedido cancelado: devolvido ao usuário
+}
+
+// Custódia ("conta de trânsito") dos pedidos com entrega. A soma das linhas HELD é o saldo em trânsito.
+model EcommerceOrderCustody {
+  uuid                 String                      @id @default(uuid())
+  ecommerce_order_uuid String                      @unique
+  transaction_uuid     String
+  user_item_uuid       String // Carteira do usuário que foi debitada (e que recebe o estorno)
+  amount_held          Int // Total pago (produtos + frete), em centavos
+  status               EcommerceOrderCustodyStatus @default(HELD)
+  held_at              DateTime                    @default(now())
+  released_at          DateTime?
+  refunded_at          DateTime?
+
+  Order EcommerceOrder @relation(fields: [ecommerce_order_uuid], references: [uuid])
+
+  @@map("ecommerce_order_custody")
 }
 
 model EcommerceOrderItem {

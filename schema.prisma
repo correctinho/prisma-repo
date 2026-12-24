@@ -219,6 +219,7 @@ model Address {
   PartnerConfig     PartnerConfig[]
   userNotifications UserNotification[]
   carts             Cart[]
+  orderDestinations EcommerceOrder[]   @relation("OrderDestinationAddress")
 
   @@map("addresses")
 }
@@ -1498,20 +1499,24 @@ model EcommerceOrder {
   total_items_amount Int // Valor total dos produtos (centavos)
   freight_amount     Int // Valor do frete (centavos)
 
-  confirmation_deadline DateTime? // Prazo para a loja confirmar (só pedidos com entrega)
-  confirmed_at          DateTime?
-  canceled_at           DateTime?
-  cancel_reason         String? // STORE_REJECTED, STORE_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
+  confirmation_deadline         DateTime? // Prazo para a loja confirmar (só pedidos com entrega)
+  confirmed_at                  DateTime?
+  canceled_at                   DateTime?
+  cancel_reason                 String? // STORE_REJECTED, STORE_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
+  confirmation_reminder_sent_at DateTime? // Lembrete enviado à loja perto do fim do prazo (envia uma vez)
+  stuck_alert_sent_at           DateTime? // Alerta de pedido confirmado sem id de corrida (envia uma vez)
+  destination_address_uuid      String? // Endereço de entrega (cada cotação de frete cria um endereço novo, então ele não muda depois)
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
-  User        UserInfo             @relation(fields: [user_info_uuid], references: [uuid])
-  Business    BusinessInfo         @relation(fields: [business_info_uuid], references: [uuid])
-  Transaction Transactions?        @relation(fields: [transaction_uuid], references: [uuid])
-  Items       EcommerceOrderItem[]
-  Delivery    Delivery? // O pedido possui uma entrega atrelada
-  Custody     EcommerceOrderCustody?
+  User               UserInfo               @relation(fields: [user_info_uuid], references: [uuid])
+  Business           BusinessInfo           @relation(fields: [business_info_uuid], references: [uuid])
+  Transaction        Transactions?          @relation(fields: [transaction_uuid], references: [uuid])
+  DestinationAddress Address?               @relation("OrderDestinationAddress", fields: [destination_address_uuid], references: [uuid])
+  Items              EcommerceOrderItem[]
+  Delivery           Delivery? // O pedido possui uma entrega atrelada
+  Custody            EcommerceOrderCustody?
 
   @@map("ecommerce_orders")
 }
@@ -1587,8 +1592,8 @@ model Delivery {
 
 // Eventos recebidos no webhook da Machine. O event_id único garante que um evento repetido seja ignorado.
 model DeliveryWebhookEvent {
-  uuid          String   @id @default(uuid())
-  event_id      String   @unique
+  uuid          String    @id @default(uuid())
+  event_id      String    @unique
   request_id    String
   status_code   String?
   status_label  String?
@@ -1596,7 +1601,7 @@ model DeliveryWebhookEvent {
   event_at      DateTime?
   payload       Json
   delivery_uuid String?
-  received_at   DateTime @default(now())
+  received_at   DateTime  @default(now())
 
   @@index([request_id])
   @@map("delivery_webhook_events")

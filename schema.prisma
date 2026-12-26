@@ -1501,8 +1501,10 @@ model EcommerceOrder {
 
   confirmation_deadline         DateTime? // Prazo para a loja confirmar (só pedidos com entrega)
   confirmed_at                  DateTime?
+  preparation_deadline          DateTime? // Prazo para a loja chamar o entregador depois de aceitar o pedido (senão cancela e estorna)
+  courier_called_at             DateTime? // Quando a loja chamou o entregador (a corrida só é aberta na Machine neste momento)
   canceled_at                   DateTime?
-  cancel_reason                 String? // STORE_REJECTED, STORE_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
+  cancel_reason                 String? // STORE_REJECTED, STORE_TIMEOUT, PREPARATION_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
   confirmation_reminder_sent_at DateTime? // Lembrete enviado à loja perto do fim do prazo (envia uma vez)
   stuck_alert_sent_at           DateTime? // Alerta de pedido confirmado sem id de corrida (envia uma vez)
   destination_address_uuid      String? // Endereço de entrega (cada cotação de frete cria um endereço novo, então ele não muda depois)

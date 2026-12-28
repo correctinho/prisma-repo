@@ -467,6 +467,9 @@ model UserItem {
   item_uuid             String
   item_name             String
   balance               Int
+  // Pós-pago: limite vigente neste ciclo e limite agendado (redução) para o próximo ciclo, em centavos. Nulo = ainda não definido (usa o valor do grupo).
+  cycle_limit           Int?
+  next_cycle_limit      Int?
   group_uuid            String?
   status                UserItemStatus
   blocked_at            String?

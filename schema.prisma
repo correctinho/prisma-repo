@@ -734,9 +734,36 @@ model EmployerInvoice {
   created_at         DateTime      @default(now())
   updated_at         DateTime      @updatedAt
 
-  BusinessInfo BusinessInfo @relation(fields: [business_info_uuid], references: [uuid])
+  BusinessInfo BusinessInfo        @relation(fields: [business_info_uuid], references: [uuid])
+  Lines        EmployerInvoiceLine[]
 
   @@map("employer_invoices")
+}
+
+// "Foto" da fatura do empregador: uma linha por venda cobrada, gravada junto da fatura e nunca alterada depois.
+// O total da fatura é sempre a soma das linhas. Admin Correct e RH leem estas mesmas linhas.
+// Estorno depois do fechamento não muda a linha nem o total: só marca a linha (o valor volta ao colaborador na carteira Correct).
+model EmployerInvoiceLine {
+  uuid                   String    @id @default(uuid())
+  invoice_uuid           String
+  transaction_uuid       String    @unique // Uma venda entra em uma única fatura
+  user_info_uuid         String
+  employee_name          String
+  employee_document      String
+  employee_internal_code String?
+  item_name              String // Benefício (ex.: Vale Refeição pós-pago)
+  store_name             String? // Loja onde a venda foi feita
+  sold_at                DateTime // Quando a venda foi feita
+  amount                 Int // Valor cobrado em centavos
+  refunded_at            DateTime? // Estornada depois do fechamento
+  refunded_amount        Int? // Valor devolvido ao colaborador na carteira Correct
+  created_at             DateTime  @default(now())
+
+  Invoice EmployerInvoice @relation(fields: [invoice_uuid], references: [uuid])
+
+  @@index([invoice_uuid])
+  @@index([user_info_uuid])
+  @@map("employer_invoice_lines")
 }
 
 enum InvoiceStatus {

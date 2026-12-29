@@ -1851,3 +1851,22 @@ model TicketMessage {
   @@index([ticket_uuid])
   @@map("ticket_messages")
 }
+
+// Conferência diária de caixa: o financeiro digita o saldo da conta no banco e o sistema compara com o saldo esperado.
+// Nunca é editada nem apagada (histórico de auditoria); a explicação de uma diferença é acrescentada uma única vez.
+model CashReconciliation {
+  uuid             String    @id @default(uuid())
+  reference_date   DateTime  @db.Date // dia a que o saldo do banco se refere
+  bank_balance     Int // centavos, informado pelo financeiro
+  expected_balance Int // centavos, calculado pelo sistema no momento do envio
+  difference       Int // banco - esperado (0 = fechou; positivo = sobra no banco; negativo = falta)
+  breakdown        Json // como o saldo esperado foi composto (cada parcela, em centavos)
+  checked_by       String // admin que conferiu
+  created_at       DateTime  @default(now())
+  note             String? // explicação da diferença (acrescentada uma vez)
+  explained_by     String?
+  explained_at     DateTime?
+
+  @@index([reference_date])
+  @@map("cash_reconciliations")
+}

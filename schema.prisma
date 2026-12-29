@@ -153,6 +153,7 @@ model BusinessInfo {
   txt_delivery_day          Int? // Dia de envio do arquivo TXT (1-31)
   referred_by_code          String?             @map("referred_by_code")
   timezone                  String              @default("America/Campo_Grande")
+  invoice_due_days          Int                 @default(5) // Prazo (dias corridos após o fechamento do ciclo) da fatura do empregador; referência interna, o boleto/Pix pode ter outra data
   is_delivery_provider      Boolean             @default(false) // Empresa de entregas (ex.: Muralha): recebe fretes, não aparece como loja no app
   created_at                String
   updated_at                String?

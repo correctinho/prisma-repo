@@ -740,12 +740,43 @@ model EmployerInvoice {
   paid_at            DateTime? // Quando o empregador transferiu o dinheiro
   created_at         DateTime      @default(now())
   overdue_reminded_at DateTime? // Último lembrete de atraso enviado por e-mail ao Financeiro da empresa
+  paid_confirmed_by   String? // uuid do admin da Correct que confirmou o pagamento
   updated_at         DateTime      @updatedAt
 
   BusinessInfo BusinessInfo        @relation(fields: [business_info_uuid], references: [uuid])
   Lines        EmployerInvoiceLine[]
+  Proofs       EmployerInvoiceProof[]
 
   @@map("employer_invoices")
+}
+
+enum InvoiceProofStatus {
+  PENDING // enviado, em conferência pela Correct
+  APPROVED // pagamento confirmado pelo admin
+  REJECTED // recusado pelo admin, com motivo
+}
+
+// Comprovante de pagamento da fatura enviado pelo empregador (PDF/JPG/PNG, até 5 MB, até 3 em conferência por fatura).
+// Nunca é apagado nem editado: só muda de status. O arquivo fica no bucket privado (file_path é o caminho dentro dele).
+model EmployerInvoiceProof {
+  uuid               String             @id @default(uuid())
+  invoice_uuid       String
+  business_info_uuid String
+  file_path          String
+  file_name          String
+  mime_type          String
+  size_bytes         Int
+  status             InvoiceProofStatus @default(PENDING)
+  uploaded_by        String // uuid do usuário da empresa que enviou
+  created_at         DateTime           @default(now())
+  reviewed_by        String? // uuid do admin da Correct que confirmou/recusou
+  reviewed_at        DateTime?
+  reject_reason      String?
+
+  Invoice EmployerInvoice @relation(fields: [invoice_uuid], references: [uuid])
+
+  @@index([invoice_uuid, status])
+  @@map("employer_invoice_proofs")
 }
 
 // "Foto" da fatura do empregador: uma linha por venda cobrada, gravada junto da fatura e nunca alterada depois.

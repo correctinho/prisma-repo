@@ -154,6 +154,9 @@ model BusinessInfo {
   referred_by_code          String?             @map("referred_by_code")
   timezone                  String              @default("America/Campo_Grande")
   invoice_due_days          Int                 @default(5) // Prazo (dias corridos após o fechamento do ciclo) da fatura do empregador; referência interna, o boleto/Pix pode ter outra data
+  postpaid_suspended_at     DateTime? // Quando a Correct suspendeu as compras novas do pós-pago desta empresa (null = liberado)
+  postpaid_suspended_reason String? // Motivo informado pelo admin ao suspender
+  postpaid_suspended_by     String? // uuid do admin da Correct que suspendeu
   is_delivery_provider      Boolean             @default(false) // Empresa de entregas (ex.: Muralha): recebe fretes, não aparece como loja no app
   created_at                String
   updated_at                String?
@@ -736,6 +739,7 @@ model EmployerInvoice {
   status             InvoiceStatus @default(PENDING)
   paid_at            DateTime? // Quando o empregador transferiu o dinheiro
   created_at         DateTime      @default(now())
+  overdue_reminded_at DateTime? // Último lembrete de atraso enviado por e-mail ao Financeiro da empresa
   updated_at         DateTime      @updatedAt
 
   BusinessInfo BusinessInfo        @relation(fields: [business_info_uuid], references: [uuid])

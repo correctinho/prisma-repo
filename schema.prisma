@@ -153,6 +153,10 @@ model BusinessInfo {
   txt_delivery_day          Int? // Dia de envio do arquivo TXT (1-31)
   referred_by_code          String?             @map("referred_by_code")
   timezone                  String              @default("America/Campo_Grande")
+  invoice_due_days          Int                 @default(5) // Prazo (dias corridos após o fechamento do ciclo) da fatura do empregador; referência interna, o boleto/Pix pode ter outra data
+  postpaid_suspended_at     DateTime? // Quando a Correct suspendeu as compras novas do pós-pago desta empresa (null = liberado)
+  postpaid_suspended_reason String? // Motivo informado pelo admin ao suspender
+  postpaid_suspended_by     String? // uuid do admin da Correct que suspendeu
   is_delivery_provider      Boolean             @default(false) // Empresa de entregas (ex.: Muralha): recebe fretes, não aparece como loja no app
   created_at                String
   updated_at                String?
@@ -264,6 +268,8 @@ model UserInfo {
   termAcceptances     TermAcceptance[]
   gameScores          GameScore[]
   ecommerceOrders     EcommerceOrder[]
+
+  Withdrawals WalletWithdrawal[]
 
   @@map("user_info")
 }
@@ -467,6 +473,9 @@ model UserItem {
   item_uuid             String
   item_name             String
   balance               Int
+  // Pós-pago: limite vigente neste ciclo e limite agendado (redução) para o próximo ciclo, em centavos. Nulo = ainda não definido (usa o valor do grupo).
+  cycle_limit           Int?
+  next_cycle_limit      Int?
   group_uuid            String?
   status                UserItemStatus
   blocked_at            String?
@@ -488,6 +497,7 @@ model UserItem {
   OfflineTokenHistory OfflineTokenHistory[]
   Subscription        Subscription[]
   businessOrderItems  BusinessOrderItem[]
+  Withdrawals         WalletWithdrawal[]
 
   @@unique([user_info_uuid, business_info_uuid, item_uuid])
   @@map("user_item")
@@ -502,13 +512,17 @@ model UserItemHistory {
   balance_after              Int // Saldo depois
   related_transaction_uuid   String? // FK opcional para Transactions (gasto ou cashback de uma transação)
   related_benefit_group_uuid String? // FK opcional para BenefitGroups (crédito inicial do grupo)
+  related_manual_credit_uuid String? // FK opcional para ManualCredit (quem creditou, motivo e descrição)
+  related_withdrawal_uuid    String? // FK opcional para WalletWithdrawal (saque que gerou o lançamento)
   created_at                 DateTime          @default(now()) @db.Timestamptz(3)
 
-  UserItem            UserItem       @relation(fields: [user_item_uuid], references: [uuid])
+  UserItem            UserItem          @relation(fields: [user_item_uuid], references: [uuid])
   // Relação opcional com Transações
-  RelatedTransaction  Transactions?  @relation(fields: [related_transaction_uuid], references: [uuid])
+  RelatedTransaction  Transactions?     @relation(fields: [related_transaction_uuid], references: [uuid])
   // Relação opcional com Grupos de Benefício
-  RelatedBenefitGroup BenefitGroups? @relation(fields: [related_benefit_group_uuid], references: [uuid])
+  RelatedBenefitGroup BenefitGroups?    @relation(fields: [related_benefit_group_uuid], references: [uuid])
+  RelatedManualCredit ManualCredit?     @relation(fields: [related_manual_credit_uuid], references: [uuid])
+  RelatedWithdrawal   WalletWithdrawal? @relation(fields: [related_withdrawal_uuid], references: [uuid])
 
   @@map("user_item_history")
 }
@@ -524,6 +538,9 @@ enum UserItemEventType {
   TEI_SENT // Transferência TEI enviada (Débito)
   TEI_RECEIVED // Transferência TEI recebida (Crédito)
   LIMIT_RENEWED // REFERENTE AO LIMITE RENOVADO NO BENEFICIO PÓS PAGO
+  MANUAL_CREDIT // Crédito feito pelo admin da Correct na carteira Correct do usuário
+  WITHDRAWAL_REQUESTED // Saque solicitado (valor reservado: sai da carteira na hora)
+  WITHDRAWAL_REVERSED // Saque recusado ou cancelado (valor devolvido à carteira)
   OTHER // Outros
 }
 
@@ -722,21 +739,80 @@ model Transactions {
 }
 
 model EmployerInvoice {
-  uuid               String        @id @default(uuid())
-  business_info_uuid String // Referência ao Empregador
-  reference_month    String // Ex: "04/2026"
-  cycle_start_date   DateTime // Início do ciclo (Ex: 20/03/2026)
-  cycle_end_date     DateTime // Fim do ciclo (Ex: 19/04/2026)
-  due_date           DateTime // Vencimento (Ex: 25/04/2026)
-  total_amount       Int // Valor total em centavos
-  status             InvoiceStatus @default(PENDING)
-  paid_at            DateTime? // Quando o empregador transferiu o dinheiro
-  created_at         DateTime      @default(now())
-  updated_at         DateTime      @updatedAt
+  uuid                String        @id @default(uuid())
+  business_info_uuid  String // Referência ao Empregador
+  reference_month     String // Ex: "04/2026"
+  cycle_start_date    DateTime // Início do ciclo (Ex: 20/03/2026)
+  cycle_end_date      DateTime // Fim do ciclo (Ex: 19/04/2026)
+  due_date            DateTime // Vencimento (Ex: 25/04/2026)
+  total_amount        Int // Valor total em centavos
+  status              InvoiceStatus @default(PENDING)
+  paid_at             DateTime? // Quando o empregador transferiu o dinheiro
+  created_at          DateTime      @default(now())
+  overdue_reminded_at DateTime? // Último lembrete de atraso enviado por e-mail ao Financeiro da empresa
+  paid_confirmed_by   String? // uuid do admin da Correct que confirmou o pagamento
+  updated_at          DateTime      @updatedAt
 
-  BusinessInfo BusinessInfo @relation(fields: [business_info_uuid], references: [uuid])
+  BusinessInfo BusinessInfo           @relation(fields: [business_info_uuid], references: [uuid])
+  Lines        EmployerInvoiceLine[]
+  Proofs       EmployerInvoiceProof[]
 
   @@map("employer_invoices")
+}
+
+enum InvoiceProofStatus {
+  PENDING // enviado, em conferência pela Correct
+  APPROVED // pagamento confirmado pelo admin
+  REJECTED // recusado pelo admin, com motivo
+}
+
+// Comprovante de pagamento da fatura enviado pelo empregador (PDF/JPG/PNG, até 5 MB, até 3 em conferência por fatura).
+// Nunca é apagado nem editado: só muda de status. O arquivo fica no bucket privado (file_path é o caminho dentro dele).
+model EmployerInvoiceProof {
+  uuid               String             @id @default(uuid())
+  invoice_uuid       String
+  business_info_uuid String
+  file_path          String
+  file_name          String
+  mime_type          String
+  size_bytes         Int
+  status             InvoiceProofStatus @default(PENDING)
+  uploaded_by        String // uuid do usuário da empresa que enviou
+  created_at         DateTime           @default(now())
+  reviewed_by        String? // uuid do admin da Correct que confirmou/recusou
+  reviewed_at        DateTime?
+  reject_reason      String?
+
+  Invoice EmployerInvoice @relation(fields: [invoice_uuid], references: [uuid])
+
+  @@index([invoice_uuid, status])
+  @@map("employer_invoice_proofs")
+}
+
+// "Foto" da fatura do empregador: uma linha por venda cobrada, gravada junto da fatura e nunca alterada depois.
+// O total da fatura é sempre a soma das linhas. Admin Correct e RH leem estas mesmas linhas.
+// Estorno depois do fechamento não muda a linha nem o total: só marca a linha (o valor volta ao colaborador na carteira Correct).
+model EmployerInvoiceLine {
+  uuid                   String    @id @default(uuid())
+  invoice_uuid           String
+  transaction_uuid       String    @unique // Uma venda entra em uma única fatura
+  user_info_uuid         String
+  employee_name          String
+  employee_document      String
+  employee_internal_code String?
+  item_name              String // Benefício (ex.: Vale Refeição pós-pago)
+  store_name             String? // Loja onde a venda foi feita
+  sold_at                DateTime // Quando a venda foi feita
+  amount                 Int // Valor cobrado em centavos
+  refunded_at            DateTime? // Estornada depois do fechamento
+  refunded_amount        Int? // Valor devolvido ao colaborador na carteira Correct
+  created_at             DateTime  @default(now())
+
+  Invoice EmployerInvoice @relation(fields: [invoice_uuid], references: [uuid])
+
+  @@index([invoice_uuid])
+  @@index([user_info_uuid])
+  @@map("employer_invoice_lines")
 }
 
 enum InvoiceStatus {
@@ -783,24 +859,110 @@ enum CorrectAccountEventType {
   MANUAL_ADJUSTMENT // Ajuste manual (crédito ou débito)
   SERVICE_COST // Custo de serviço interno
   SUBSCRIPTION_REVENUE //Receita de assinatura recebida
+  MANUAL_CREDIT_SENT // Crédito manual feito pelo admin na carteira de um usuário (sai da conta da Correct)
   ONBOARDING_REVENUE
   OTHER // Outros tipos
 }
 
 model CorrectAccountHistory {
-  uuid                     String                  @id @default(uuid())
-  correct_account_uuid     String // FK para CorrectAccount
-  event_type               CorrectAccountEventType // Tipo do evento que causou a mudança
-  amount                   Int // Valor da movimentação (+/-)
-  balance_before           Int // Saldo antes da movimentação
-  balance_after            Int // Saldo depois da movimentação
-  related_transaction_uuid String? // FK opcional para Transactions (ex: taxa de uma transação)
-  created_at               DateTime                @default(now())
+  uuid                       String                  @id @default(uuid())
+  correct_account_uuid       String // FK para CorrectAccount
+  event_type                 CorrectAccountEventType // Tipo do evento que causou a mudança
+  amount                     Int // Valor da movimentação (+/-)
+  balance_before             Int // Saldo antes da movimentação
+  balance_after              Int // Saldo depois da movimentação
+  related_transaction_uuid   String? // FK opcional para Transactions (ex: taxa de uma transação)
+  related_manual_credit_uuid String? // FK opcional para ManualCredit (quem creditou, motivo e descrição)
+  related_entry_uuid         String? // FK opcional para CorrectAccountEntry (lançamento manual de tarifa/entrada)
+  created_at                 DateTime                @default(now())
 
-  CorrectAccount     CorrectAccount @relation(fields: [correct_account_uuid], references: [uuid])
-  RelatedTransaction Transactions?  @relation(fields: [related_transaction_uuid], references: [uuid])
+  CorrectAccount      CorrectAccount       @relation(fields: [correct_account_uuid], references: [uuid])
+  RelatedTransaction  Transactions?        @relation(fields: [related_transaction_uuid], references: [uuid])
+  RelatedManualCredit ManualCredit?        @relation(fields: [related_manual_credit_uuid], references: [uuid])
+  RelatedEntry        CorrectAccountEntry? @relation(fields: [related_entry_uuid], references: [uuid], onDelete: Restrict)
 
   @@map("correct_account_history")
+}
+
+enum ManualCreditReason {
+  PARTNER_PAYMENT // Pagamento a parceiro
+  BONUS // Bonificação
+  ERROR_CORRECTION // Correção de erro
+  OTHER // Outro (a descrição explica)
+}
+
+enum ManualCreditStatus {
+  PENDING_APPROVAL // acima do teto: aguarda um segundo administrador (nada foi movimentado ainda)
+  COMPLETED // dinheiro movimentado, com extrato nos dois lados
+  REJECTED // recusado por um segundo administrador (nada foi movimentado)
+}
+
+enum WithdrawalStatus {
+  REQUESTED // pedido feito, valor já reservado (saiu da carteira); aguarda o financeiro pagar
+  PAID // pago pelo financeiro, com comprovante do Pix
+  REJECTED // recusado pelo admin; valor devolvido
+  CANCELLED // cancelado pelo próprio usuário enquanto estava Solicitado; valor devolvido
+}
+
+enum WithdrawalPixKeyType {
+  CPF
+  EMAIL
+  PHONE
+  RANDOM
+}
+
+// Saque da carteira Correct do usuário (processo manual: o financeiro paga o Pix fora do sistema).
+// O valor é debitado na solicitação e devolvido (com extrato) se o pedido for recusado ou cancelado.
+model WalletWithdrawal {
+  uuid           String               @id @default(uuid())
+  user_info_uuid String
+  user_item_uuid String // carteira Correct de onde saiu o valor
+  amount         Int // centavos, sempre maior que zero
+  pix_key_type   WithdrawalPixKeyType
+  pix_key        String
+  status         WithdrawalStatus
+  requested_at   DateTime             @default(now())
+  due_at         DateTime // prazo de pagamento mostrado ao usuário (2 dias úteis)
+  decided_by     String? // admin que pagou ou recusou
+  decided_at     DateTime?
+  reject_reason  String?
+  paid_at        DateTime?
+  proof_path     String? // comprovante do Pix (bucket privado)
+  proof_name     String?
+  cancelled_at   DateTime?
+
+  UserInfo    UserInfo          @relation(fields: [user_info_uuid], references: [uuid], onDelete: Restrict)
+  UserItem    UserItem          @relation(fields: [user_item_uuid], references: [uuid], onDelete: Restrict)
+  UserHistory UserItemHistory[]
+
+  @@index([status])
+  @@index([user_info_uuid, status])
+  @@map("wallet_withdrawals")
+}
+
+// Crédito manual: o admin da Correct leva dinheiro da conta da Correct para a carteira Correct de um usuário do app.
+// Nunca é editado nem apagado; o engano se corrige com outra movimentação. Os dois extratos apontam para esta linha.
+model ManualCredit {
+  uuid           String             @id @default(uuid())
+  user_info_uuid String
+  user_item_uuid String? // carteira Correct que recebeu; fica vazio enquanto pendente e nos recusados
+  amount         Int // centavos, sempre maior que zero
+  reason         ManualCreditReason
+  description    String
+  status         ManualCreditStatus
+  created_by     String // uuid do admin que pediu
+  created_at     DateTime           @default(now())
+  decided_by     String? // uuid do segundo admin que aprovou ou recusou
+  decided_at     DateTime?
+  reject_reason  String?
+  completed_at   DateTime?
+
+  UserHistory    UserItemHistory[]
+  CorrectHistory CorrectAccountHistory[]
+
+  @@index([status])
+  @@index([user_info_uuid])
+  @@map("manual_credits")
 }
 
 model BusinessAccount {
@@ -1501,8 +1663,10 @@ model EcommerceOrder {
 
   confirmation_deadline         DateTime? // Prazo para a loja confirmar (só pedidos com entrega)
   confirmed_at                  DateTime?
+  preparation_deadline          DateTime? // Prazo para a loja chamar o entregador depois de aceitar o pedido (senão cancela e estorna)
+  courier_called_at             DateTime? // Quando a loja chamou o entregador (a corrida só é aberta na Machine neste momento)
   canceled_at                   DateTime?
-  cancel_reason                 String? // STORE_REJECTED, STORE_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
+  cancel_reason                 String? // STORE_REJECTED, STORE_TIMEOUT, PREPARATION_TIMEOUT, DELIVERY_CANCELLED, NO_DRIVER_ACCEPTED, DISPATCH_FAILED
   confirmation_reminder_sent_at DateTime? // Lembrete enviado à loja perto do fim do prazo (envia uma vez)
   stuck_alert_sent_at           DateTime? // Alerta de pedido confirmado sem id de corrida (envia uma vez)
   destination_address_uuid      String? // Endereço de entrega (cada cotação de frete cria um endereço novo, então ele não muda depois)
@@ -1689,4 +1853,57 @@ model TicketMessage {
 
   @@index([ticket_uuid])
   @@map("ticket_messages")
+}
+
+// Conferência diária de caixa: o financeiro digita o saldo da conta no banco e o sistema compara com o saldo esperado.
+// Nunca é editada nem apagada (histórico de auditoria); a explicação de uma diferença é acrescentada uma única vez.
+model CashReconciliation {
+  uuid             String    @id @default(uuid())
+  reference_date   DateTime  @db.Date // dia a que o saldo do banco se refere
+  bank_balance     Int // centavos, informado pelo financeiro
+  expected_balance Int // centavos, calculado pelo sistema no momento do envio
+  difference       Int // banco - esperado (0 = fechou; positivo = sobra no banco; negativo = falta)
+  breakdown        Json // como o saldo esperado foi composto (cada parcela, em centavos)
+  checked_by       String // admin que conferiu
+  created_at       DateTime  @default(now())
+  note             String? // explicação da diferença (acrescentada uma vez)
+  explained_by     String?
+  explained_at     DateTime?
+
+  @@index([reference_date])
+  @@map("cash_reconciliations")
+}
+
+enum CorrectAccountEntryDirection {
+  EXPENSE // saída: o banco cobrou/pagou algo fora do sistema (diminui a conta da Correct)
+  ENTRY // entrada: dinheiro entrou no banco por fora do sistema (aumenta a conta da Correct)
+}
+
+enum CorrectAccountEntryReason {
+  BANK_FEE // tarifa bancária
+  TAX // imposto
+  SERVICE_COST // custo de serviço/fornecedor
+  OTHER_EXPENSE
+  EXTERNAL_DEPOSIT // depósito/aporte que não passou pelo sistema
+  BANK_YIELD // rendimento
+  BANK_REFUND // devolução/estorno do banco
+  OTHER_ENTRY
+}
+
+// Lançamento manual na conta da Correct para refletir no sistema o que aconteceu só no banco (tarifas, impostos, entradas por fora).
+// Nunca é editado nem apagado; correção é um novo lançamento contrário.
+model CorrectAccountEntry {
+  uuid           String                       @id @default(uuid())
+  direction      CorrectAccountEntryDirection
+  reason         CorrectAccountEntryReason
+  amount         Int // centavos, sempre positivo
+  description    String
+  reference_date DateTime                     @db.Date // dia em que aconteceu no banco
+  created_by     String
+  created_at     DateTime                     @default(now())
+
+  History CorrectAccountHistory[]
+
+  @@index([created_at])
+  @@map("correct_account_entries")
 }

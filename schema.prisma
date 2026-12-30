@@ -270,6 +270,7 @@ model UserInfo {
   ecommerceOrders     EcommerceOrder[]
 
   Withdrawals WalletWithdrawal[]
+
   @@map("user_info")
 }
 
@@ -496,9 +497,9 @@ model UserItem {
   OfflineTokenHistory OfflineTokenHistory[]
   Subscription        Subscription[]
   businessOrderItems  BusinessOrderItem[]
+  Withdrawals         WalletWithdrawal[]
 
   @@unique([user_info_uuid, business_info_uuid, item_uuid])
-  Withdrawals WalletWithdrawal[]
   @@map("user_item")
 }
 
@@ -872,11 +873,13 @@ model CorrectAccountHistory {
   balance_after              Int // Saldo depois da movimentação
   related_transaction_uuid   String? // FK opcional para Transactions (ex: taxa de uma transação)
   related_manual_credit_uuid String? // FK opcional para ManualCredit (quem creditou, motivo e descrição)
+  related_entry_uuid         String? // FK opcional para CorrectAccountEntry (lançamento manual de tarifa/entrada)
   created_at                 DateTime                @default(now())
 
-  CorrectAccount      CorrectAccount @relation(fields: [correct_account_uuid], references: [uuid])
-  RelatedTransaction  Transactions?  @relation(fields: [related_transaction_uuid], references: [uuid])
-  RelatedManualCredit ManualCredit?  @relation(fields: [related_manual_credit_uuid], references: [uuid])
+  CorrectAccount      CorrectAccount       @relation(fields: [correct_account_uuid], references: [uuid])
+  RelatedTransaction  Transactions?        @relation(fields: [related_transaction_uuid], references: [uuid])
+  RelatedManualCredit ManualCredit?        @relation(fields: [related_manual_credit_uuid], references: [uuid])
+  RelatedEntry        CorrectAccountEntry? @relation(fields: [related_entry_uuid], references: [uuid], onDelete: Restrict)
 
   @@map("correct_account_history")
 }
@@ -1869,4 +1872,38 @@ model CashReconciliation {
 
   @@index([reference_date])
   @@map("cash_reconciliations")
+}
+
+enum CorrectAccountEntryDirection {
+  EXPENSE // saída: o banco cobrou/pagou algo fora do sistema (diminui a conta da Correct)
+  ENTRY // entrada: dinheiro entrou no banco por fora do sistema (aumenta a conta da Correct)
+}
+
+enum CorrectAccountEntryReason {
+  BANK_FEE // tarifa bancária
+  TAX // imposto
+  SERVICE_COST // custo de serviço/fornecedor
+  OTHER_EXPENSE
+  EXTERNAL_DEPOSIT // depósito/aporte que não passou pelo sistema
+  BANK_YIELD // rendimento
+  BANK_REFUND // devolução/estorno do banco
+  OTHER_ENTRY
+}
+
+// Lançamento manual na conta da Correct para refletir no sistema o que aconteceu só no banco (tarifas, impostos, entradas por fora).
+// Nunca é editado nem apagado; correção é um novo lançamento contrário.
+model CorrectAccountEntry {
+  uuid           String                       @id @default(uuid())
+  direction      CorrectAccountEntryDirection
+  reason         CorrectAccountEntryReason
+  amount         Int // centavos, sempre positivo
+  description    String
+  reference_date DateTime                     @db.Date // dia em que aconteceu no banco
+  created_by     String
+  created_at     DateTime                     @default(now())
+
+  History CorrectAccountHistory[]
+
+  @@index([created_at])
+  @@map("correct_account_entries")
 }
